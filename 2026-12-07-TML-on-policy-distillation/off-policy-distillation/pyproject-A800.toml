@@ -1,0 +1,25 @@
+[project]
+name = "off-policy-distillation"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "accelerate>=1.0",
+    "datasets>=3.0",
+    "peft>=0.14",
+    "torch>=2.6",
+    "transformers>=5.6",
+    "trl>=0.18,<1.0",
+]
+
+[project.optional-dependencies]
+deepspeed = ["deepspeed>=0.16"]
+qlora = ["bitsandbytes>=0.45"]
+
+[[tool.uv.index]]
+# Aliyun rejects some cloud IP ranges with 403 (IP ACL blacklist); Tsinghua is a safer default.
+#url = "http://mirrors.aliyun.com/pypi/simple"
+#url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+url = "https://mirrors.cloud.tencent.com/pypi/simple"
+default = true
