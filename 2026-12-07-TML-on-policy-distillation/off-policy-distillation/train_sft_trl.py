@@ -61,7 +61,9 @@ class GPUMemoryPeakCallback(TrainerCallback):
 # Append the current date as a subdirectory, e.g. .../huggingface-cache/2026-12-08
 run_date = datetime.now().strftime("%Y-%m-%d")
 # 外部存储太慢了，所以换了内部存储目录
+# V100 不支持 文件存储
 output_dir = Path("/autodl-fs/data/off-policy-distillation/trainer_output") / run_date
+# output_dir = Path("/root/autodl-tmp/off-policy-distillation/trainer_output") / run_date
 # output_dir = Path("./trainer_output") / run_date
 
 if not output_dir.exists():

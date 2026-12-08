@@ -7,30 +7,17 @@ requires-python = ">=3.14"
 dependencies = [
     "accelerate>=1.0",
     "datasets>=3.0",
-    "liger-kernel>=0.8.6",
     "peft>=0.14",
-    # Pin to the CUDA 12.6 build: it is the only recent wheel that still ships
-    # kernels for Maxwell/Pascal/Volta (sm_50/60/70), e.g. V100 (sm_70).
-    # CUDA 12.8+ wheels dropped these architectures.
-    "torch==2.14.1",
+    "torch>=2.6",
     "transformers>=5.6",
     "trl>=0.18,<1.0",
+    "liger-kernel>=0.8.6",
+    "evalscope",
 ]
 
 [project.optional-dependencies]
 deepspeed = ["deepspeed>=0.16"]
 qlora = ["bitsandbytes>=0.45"]
-
-[tool.uv.sources]
-# Resolve torch only from the PyTorch CUDA 12.6 index below.
-torch = { index = "pytorch-cu126" }
-
-[[tool.uv.index]]
-# Official PyTorch wheel index (cu126 build, includes sm_70/sm_60/sm_50).
-# `explicit = true` means this index is used only by the source above.
-name = "pytorch-cu126"
-url = "https://download.pytorch.org/whl/cu126"
-explicit = true
 
 [[tool.uv.index]]
 # Aliyun rejects some cloud IP ranges with 403 (IP ACL blacklist); Tsinghua is a safer default.
