@@ -77,7 +77,7 @@ sft_config = SFTConfig(
     output_dir=str(output_dir),
     save_total_limit=1,
     logging_steps=LOGGING_STEPS,
-    use_liger_kernel=True,
+    use_liger_kernel=True
 )
 
 print("---------------start SFTTrainer",flush=True)
