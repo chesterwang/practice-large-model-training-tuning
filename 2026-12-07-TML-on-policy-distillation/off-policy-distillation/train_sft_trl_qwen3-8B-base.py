@@ -1,12 +1,27 @@
+import json
+import time
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import torch
-from transformers import TrainerCallback, TrainerControl, TrainerState, TrainingArguments
+from transformers import AutoTokenizer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
+from trl.data_utils import is_conversational, maybe_convert_to_chatml
 from trl.trainer.sft_trainer import SFTTrainer
 from trl.trainer.sft_config import SFTConfig
 from datasets import load_dataset
 
+
+ROLE_MAP = {"human": "user", "gpt": "assistant"}
+
+def normalize_roles(example):
+    # OpenThoughts3 uses ShareGPT roles (human/gpt); Qwen chat template only
+    # renders user/system/assistant/tool, so map them before tokenization.
+    example["conversations"] = [
+        {"from": ROLE_MAP.get(m["from"], m["from"]), "value": m["value"]}
+        for m in example["conversations"]
+    ]
+    return example
 
 class GPUMemoryCallback(TrainerCallback):
     """Print GPU memory usage every N optimizer steps."""
@@ -58,6 +73,68 @@ class GPUMemoryPeakCallback(TrainerCallback):
               )
 
 
+class TokenLengthStatsCallback(TrainerCallback):
+    """Print token-length statistics of the raw training dataset at training start.
+
+    Computes lengths on the raw dataset so the distribution is not clipped by `max_length`
+    truncation.
+    """
+
+    def __init__(self, dataset, tokenizer, num_proc: int = 8):
+        self.dataset = dataset
+        self.tokenizer = tokenizer
+        self.num_proc = num_proc
+
+    def on_train_begin(self, args, state, control, **kwargs):
+        if not state.is_world_process_zero:
+            return
+        tokenizer = self.tokenizer
+
+        def _token_length(example, tokenizer):
+            tools = example.get("tools")
+            tools = json.loads(tools) if isinstance(tools, str) else tools
+            if "conversations" in example:  # ShareGPT format -> ChatML
+                example = maybe_convert_to_chatml(example)
+            if is_conversational(example):
+                messages = example.get("messages")
+                if messages is None:  # prompt-completion in conversational format
+                    messages = example["prompt"] + example["completion"]
+                input_ids = tokenizer.apply_chat_template(
+                    messages,
+                    tools=tools,
+                    tokenize=True,
+                    add_generation_prompt=False,
+                    **example.get("chat_template_kwargs", {}),
+                )
+            else:
+                text = example.get("text")
+                if text is None:  # prompt-completion in plain text format
+                    text = example["prompt"] + example["completion"]
+                input_ids = tokenizer(text)["input_ids"]
+            return {"length": len(input_ids)}
+
+        print("Computing token length statistics for the training dataset ...", flush=True)
+        start = time.time()
+        length_dataset = self.dataset.map(
+            _token_length,
+            fn_kwargs={"tokenizer": tokenizer},
+            remove_columns=self.dataset.column_names,
+            num_proc=self.num_proc,
+            desc="Computing token lengths",
+        )
+        lengths = np.asarray(length_dataset["length"], dtype=np.int64)
+        if lengths.size == 0:
+            print("Training dataset is empty, skipping length statistics.", flush=True)
+            return
+        mean_length = float(lengths.mean())
+        p25, p75 = (round(float(value)) for value in np.percentile(lengths, [25, 75]))
+        print(
+            f"Token length stats (n={lengths.size}): mean={mean_length:.1f}, p25={p25}, p75={p75} "
+            f"(took {time.time() - start:.1f}s)",
+            flush=True,
+        )
+
+
 # Append the current date as a subdirectory, e.g. .../huggingface-cache/2026-12-08
 run_date = datetime.now().strftime("%Y-%m-%d")
 # 外部存储太慢了，所以换了内部存储目录
@@ -72,6 +149,7 @@ if not output_dir.exists():
 
 
 LOGGING_STEPS=10
+STATS_NUM_PROC=8
 
 sft_config = SFTConfig(
     bf16=True,
@@ -87,16 +165,25 @@ sft_config = SFTConfig(
 print("---------------start SFTTrainer",flush=True)
 
 #ds = load_dataset("trl-lib/Capybara", split="train")
-ds = load_dataset("/autodl-fs/data/modelscope-datasets/open-thoughts/OpenThoughts3-1.2M", split="train")
+# ds = load_dataset("/autodl-fs/data/modelscope-datasets/open-thoughts/OpenThoughts3-1.2M", split="train")
+ds = load_dataset("/root/autodl-tmp/datasets/OpenThoughts3-1.2M", split="train").map(normalize_roles)
+print("dataset loaded")
+
 # Sample 10% of the dataset for a quicker run; fixed seed keeps it reproducible
 ds = ds.shuffle(seed=42).select(range(len(ds) // 1))
 
+model_path = "/root/autodl-tmp/Qwen3-8B-base/"
+tokenizer = AutoTokenizer.from_pretrained(model_path)
+
 trainer = SFTTrainer(
     # model="Qwen/Qwen3-0.6B",
-    model="/root/autodl-tmp/Qwen3-8B-base/",
+    model=model_path,
+    # processing_class=tokenizer,
     train_dataset=ds,
     args=sft_config,
-    callbacks=[GPUMemoryCallback(every_n_steps=LOGGING_STEPS),
+    callbacks=[
+            #    TokenLengthStatsCallback(ds, tokenizer, num_proc=STATS_NUM_PROC),
+               GPUMemoryCallback(every_n_steps=LOGGING_STEPS),
                GPUMemoryPeakCallback(every_n_steps=LOGGING_STEPS)
                ],
 )

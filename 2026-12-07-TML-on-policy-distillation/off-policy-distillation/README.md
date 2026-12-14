@@ -163,13 +163,14 @@ evalscope eval \
 实验设置
 1. 实验目的： 正式验证 off-policy-distillation 的推理能力蒸馏效果。
 2. 微调模型 Qwen3-8B-Base ， 微调数据集 [open-thoughts/OpenThoughts3-1.2M](https://huggingface.co/datasets/open-thoughts/OpenThoughts3-1.2M) 中的部分数据。
-3. 代码  
+3. 
 
 实验结果
 1. 效果：
   - 从下面可以看出 loss 从1.589下降到了 0.7422， mean_token_accuracy 从0.6236 提升都按了0.8064。
   - AIME24 测评，推理能力没有增长，维持在0%。
 2. 性能 [train_sft_trl_qwen3-8B-base.py](train_sft_trl_qwen3-8B-base.py)
+3. 共运行2.6小时
 
 
 1. 微调  Qwen3-8B-Base
@@ -196,6 +197,8 @@ HF_ENDPOINT=https://hf-mirror.com uv run hf download Qwen/Qwen3-8B-base
 uv run modelscope download Qwen/Qwen3-8B-base --local_dir '/autodl-fs/data/modelscope-models/Qwen/Qwen3-8B-base'
 #下载数据集的部分文件
 uv run modelscope download --dataset open-thoughts/OpenThoughts3-1.2M data/train-00000-of-00120.parquet --local_dir '/autodl-fs/data/modelscope-datasets/open-thoughts/OpenThoughts3-1.2M'
+#下载的数据集要放在 autodl-tmp 数据盘上，不然在autodl-fs文件存储上 加载速度会极其的慢。
+cp /autodl-fs/data/modelscope-datasets/open-thoughts/OpenThoughts3-1.2M /root/autodl-tmp/datasets/OpenThoughts3-1.2M
 # 在文件存储上加载速度太慢，所以换到了数据盘
 cp -r /autodl-fs/data/modelscope-models/Qwen/Qwen3-8B-base /root/autodl-tmp/Qwen3-8B-base/ 
 ```
@@ -224,31 +227,34 @@ evalscope eval \
 #    bf16=True,
 #    model_init_kwargs={"dtype": torch.bfloat16},  # 关键：否则 TRL 按 fp32 加载
 # 调整之前直接OOM，调整之后实际执行显存占用65G
+# batch_size 为默认值 = 8
 
 HF_ENDPOINT=https://hf-mirror.com HF_HUB_DISABLE_XET=1 uv run train_sft_trl_qwen3-8B-base.py
 
-#第一步的损失
-{'loss': '1.093', 'grad_norm': '4.344', 'learning_rate': '1.97e-05', 'num_tokens': '5.762e+04', 'mean_token_accuracy': '0.7218', 'epoch': '0.05051'}
-#最后一步的损失
-{'loss': '0.7597', 'grad_norm': '3.016', 'learning_rate': '1.684e-07', 'num_tokens': '3.303e+06', 'mean_token_accuracy': '0.778', 'epoch': '2.98'}
+#第一步的损失(10%进度的时候)
+{'loss': '1.12', 'grad_norm': '3.156', 'learning_rate': '1.809e-05', 'num_tokens': '2.949e+06', 'mean_token_accuracy': '0.6929', 'epoch': '0.288'}
+
+#最后一步的损失(100%进度的时候)
+{'loss': '0.7645', 'grad_norm': '2.562', 'learning_rate': '5.333e-09', 'num_tokens': '3.072e+07', 'mean_token_accuracy': '0.7802', 'epoch': '3'}
+
 #最后统计
-{'train_runtime': '1619', 'train_samples_per_second': '2.928', 'train_steps_per_second': '0.367', 'train_loss': '0.859', 'num_tokens': '3.322e+06', 'mean_token_accuracy': '0.7639', 'epoch': '3'}
+{'train_runtime': '9217', 'train_samples_per_second': '3.255', 'train_steps_per_second': '0.407', 'train_loss': '0.8932', 'epoch': '3'}
 ```
 
 ```bash
 #---------------------- 测评 Qwen/Qwen3-8B-base 微调后的checkpoint
 uv run \
 evalscope eval \
- --model /root/autodl-tmp/off-policy-distillation/Qwen3-8B-base-trainer_output/2026-12-10/checkpoint-594/ \
+ --model  /root/autodl-tmp/off-policy-distillation/Qwen3-8B-base-trainer_output/2026-12-14/checkpoint-3750/ \
  --datasets aime24 \
  --eval-batch-size 2 \
  --limit 5
 
-┌────────────────┬───────────┬────────────┬──────────┬───────┬───────────┬─────────┐
-│ Model          │ Dataset   │ Metric     │ Subset   │   Num │   Correct │ Score   │
-├────────────────┼───────────┼────────────┼──────────┼───────┼───────────┼─────────┤
-│ checkpoint-594 │ AIME-2024 │ Accuracy ↑ │ default  │     5 │         0 │ 0%      │
-└────────────────┴───────────┴────────────┴──────────┴───────┴───────────┴─────────┘
+┌─────────────────┬───────────┬────────────┬──────────┬───────┬───────────┬─────────┐
+│ Model           │ Dataset   │ Metric     │ Subset   │   Num │   Correct │ Score   │
+├─────────────────┼───────────┼────────────┼──────────┼───────┼───────────┼─────────┤
+│ checkpoint-3750 │ AIME-2024 │ Accuracy ↑ │ default  │     5 │         0 │ 0%      │
+└─────────────────┴───────────┴────────────┴──────────┴───────┴───────────┴─────────┘
 
 ```
 
