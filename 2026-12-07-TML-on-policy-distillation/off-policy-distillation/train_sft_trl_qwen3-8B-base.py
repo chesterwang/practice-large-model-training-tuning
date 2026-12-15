@@ -1,7 +1,13 @@
 import json
+import os
 import time
 from datetime import datetime
 from pathlib import Path
+
+# PyArrow's default jemalloc memory pool can hang/spin in forked workers
+# (datasets.map(num_proc=...)) and in threaded parquet reads here; the system
+# allocator is fork-safe. Must be set before pyarrow is imported.
+os.environ.setdefault("ARROW_DEFAULT_MEMORY_POOL", "system")
 
 import numpy as np
 import torch
@@ -17,9 +23,11 @@ ROLE_MAP = {"human": "user", "gpt": "assistant"}
 def normalize_roles(example):
     # OpenThoughts3 uses ShareGPT roles (human/gpt); Qwen chat template only
     # renders user/system/assistant/tool, so map them before tokenization.
-    example["conversations"] = [
-        {"from": ROLE_MAP.get(m["from"], m["from"]), "value": m["value"]}
-        for m in example["conversations"]
+    # Convert directly to ChatML (messages/role/content) so TRL doesn't need
+    # an extra conversion pass over the dataset.
+    example["messages"] = [
+        {"role": ROLE_MAP.get(m["from"], m["from"]), "content": m["value"]}
+        for m in example.pop("conversations")
     ]
     return example
 
@@ -103,6 +111,7 @@ class TokenLengthStatsCallback(TrainerCallback):
                     messages,
                     tools=tools,
                     tokenize=True,
+                    return_dict=False,  # transformers 5.x defaults to True -> BatchEncoding
                     add_generation_prompt=False,
                     **example.get("chat_template_kwargs", {}),
                 )
@@ -135,56 +144,69 @@ class TokenLengthStatsCallback(TrainerCallback):
         )
 
 
-# Append the current date as a subdirectory, e.g. .../huggingface-cache/2026-12-08
-run_date = datetime.now().strftime("%Y-%m-%d")
-# 外部存储太慢了，所以换了内部存储目录
-# V100 不支持 文件存储
-#output_dir = Path("/autodl-fs/data/off-policy-distillation/trainer_output") / run_date
-# output_dir = Path("/autodl-fs/data/off-policy-distillation/Qwen3-8B-base-trainer_output") / run_date
-output_dir = Path("/root/autodl-tmp/off-policy-distillation/Qwen3-8B-base-trainer_output") / run_date
-# output_dir = Path("./trainer_output") / run_date
-
-if not output_dir.exists():
-    output_dir.mkdir(parents=True)
+LOGGING_STEPS = 10
+STATS_NUM_PROC = 8
+# Use a modest fixed worker count for dataset.map: os.cpu_count() can report
+# 100+ host cores even when container RAM/CPU quota is much smaller.
+DATASET_NUM_PROC = 8
 
 
-LOGGING_STEPS=10
-STATS_NUM_PROC=8
+def main():
+    # Append the current date as a subdirectory, e.g. .../huggingface-cache/2026-12-08
+    run_date = datetime.now().strftime("%Y-%m-%d")
+    # 外部存储太慢了，所以换了内部存储目录
+    # V100 不支持 文件存储
+    #output_dir = Path("/autodl-fs/data/off-policy-distillation/trainer_output") / run_date
+    # output_dir = Path("/autodl-fs/data/off-policy-distillation/Qwen3-8B-base-trainer_output") / run_date
+    output_dir = Path("/root/autodl-tmp/off-policy-distillation/Qwen3-8B-base-trainer_output") / run_date
+    # output_dir = Path("./trainer_output") / run_date
 
-sft_config = SFTConfig(
-    bf16=True,
-    output_dir=str(output_dir),
-    save_total_limit=1,
-    logging_steps=LOGGING_STEPS,
-    use_liger_kernel=True,
-    # save_strategy='no',
-    save_only_model=True, #减少数据盘导出(去除优化器状态等导出数据)，避免存储爆炸
-    model_init_kwargs={"dtype": torch.bfloat16},  # 关键：否则 TRL 按 fp32 加载
-)
+    if not output_dir.exists():
+        output_dir.mkdir(parents=True)
 
-print("---------------start SFTTrainer",flush=True)
+    sft_config = SFTConfig(
+        bf16=True,
+        learning_rate=1e-4,
+        output_dir=str(output_dir),
+        save_total_limit=1,
+        logging_steps=LOGGING_STEPS,
+        use_liger_kernel=True,
+        # save_strategy='no',
+        save_only_model=True, #减少数据盘导出(去除优化器状态等导出数据)，避免存储爆炸
+        model_init_kwargs={"dtype": torch.bfloat16},  # 关键：否则 TRL 按 fp32 加载
+        max_length=None,
+        dataset_num_proc=DATASET_NUM_PROC,  # Parallelize TRL's dataset tokenization
+    )
 
-#ds = load_dataset("trl-lib/Capybara", split="train")
-# ds = load_dataset("/autodl-fs/data/modelscope-datasets/open-thoughts/OpenThoughts3-1.2M", split="train")
-ds = load_dataset("/root/autodl-tmp/datasets/OpenThoughts3-1.2M", split="train").map(normalize_roles)
-print("dataset loaded")
+    print("---------------start SFTTrainer", flush=True)
 
-# Sample 10% of the dataset for a quicker run; fixed seed keeps it reproducible
-ds = ds.shuffle(seed=42).select(range(len(ds) // 1))
+    #ds = load_dataset("trl-lib/Capybara", split="train")
+    # ds = load_dataset("/autodl-fs/data/modelscope-datasets/open-thoughts/OpenThoughts3-1.2M", split="train")
+    ds = load_dataset("/root/autodl-tmp/datasets/OpenThoughts3-1.2M", split="train").map(
+        normalize_roles, num_proc=DATASET_NUM_PROC
+    )
+    print("dataset loaded", flush=True)
 
-model_path = "/root/autodl-tmp/Qwen3-8B-base/"
-tokenizer = AutoTokenizer.from_pretrained(model_path)
+    # Sample 10% of the dataset for a quicker run; fixed seed keeps it reproducible
+    ds = ds.shuffle(seed=42).select(range(len(ds) // 1))
 
-trainer = SFTTrainer(
-    # model="Qwen/Qwen3-0.6B",
-    model=model_path,
-    # processing_class=tokenizer,
-    train_dataset=ds,
-    args=sft_config,
-    callbacks=[
-            #    TokenLengthStatsCallback(ds, tokenizer, num_proc=STATS_NUM_PROC),
-               GPUMemoryCallback(every_n_steps=LOGGING_STEPS),
-               GPUMemoryPeakCallback(every_n_steps=LOGGING_STEPS)
-               ],
-)
-trainer.train()
+    model_path = "/root/autodl-tmp/Qwen3-8B-base/"
+    # tokenizer = AutoTokenizer.from_pretrained(model_path)
+
+    trainer = SFTTrainer(
+        # model="Qwen/Qwen3-0.6B",
+        model=model_path,
+        # processing_class=tokenizer,
+        train_dataset=ds,
+        args=sft_config,
+        callbacks=[
+                #    TokenLengthStatsCallback(ds, tokenizer, num_proc=STATS_NUM_PROC),
+                   GPUMemoryCallback(every_n_steps=LOGGING_STEPS),
+                   GPUMemoryPeakCallback(every_n_steps=LOGGING_STEPS)
+                   ],
+    )
+    trainer.train()
+
+
+if __name__ == "__main__":
+    main()
