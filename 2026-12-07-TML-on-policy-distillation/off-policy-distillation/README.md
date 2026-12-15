@@ -198,7 +198,7 @@ uv run modelscope download Qwen/Qwen3-8B-base --local_dir '/autodl-fs/data/model
 #下载数据集的部分文件
 uv run modelscope download --dataset open-thoughts/OpenThoughts3-1.2M data/train-00000-of-00120.parquet --local_dir '/autodl-fs/data/modelscope-datasets/open-thoughts/OpenThoughts3-1.2M'
 #下载的数据集要放在 autodl-tmp 数据盘上，不然在autodl-fs文件存储上 加载速度会极其的慢。
-cp /autodl-fs/data/modelscope-datasets/open-thoughts/OpenThoughts3-1.2M /root/autodl-tmp/datasets/OpenThoughts3-1.2M
+cp -r /autodl-fs/data/modelscope-datasets/open-thoughts/OpenThoughts3-1.2M /root/autodl-tmp/datasets/OpenThoughts3-1.2M
 # 在文件存储上加载速度太慢，所以换到了数据盘
 cp -r /autodl-fs/data/modelscope-models/Qwen/Qwen3-8B-base /root/autodl-tmp/Qwen3-8B-base/ 
 ```
@@ -260,4 +260,111 @@ evalscope eval \
 
 准备切换微调数据
 
-HF_ENDPOINT=https://hf-mirror.com HF_HUB_DISABLE_XET=1 nohup uv run train_sft_trl_qwen3-8B-base.py >> 2026-12-10-014447.log 2>&1 &
+HF_ENDPOINT=https://hf-mirror.com HF_HUB_DISABLE_XET=1 nohup uv run train_sft_trl_qwen3-8B-base.py >> train.log 2>&1 &
+
+
+## 第三次训练实验报告
+
+### 实验报告
+
+1. 微调之后AIME评测准确率下降，从4/30下降至 0/30。
+
+
+```bash
+#---------------------- 微调 Qwen/Qwen3-8B-base
+代码和 第二次训练实验报告一样，但修改了下面这些参数
+学习率 从2e-5 修改为 1e-4
+epoch=3 默认值
+lr_scheduler_type=linear 默认值
+
+{'loss': '1.472', 'grad_norm': '2.453', 'learning_rate': '9.976e-05', 'num_tokens': '8.192e+04', 'mean_token_accuracy': '0.6227', 'epoch': '0.008'}
+
+{'loss': '0.184', 'grad_norm': '0.8906', 'learning_rate': '2.667e-08', 'num_tokens': '3.072e+07', 'mean_token_accuracy': '0.9389', 'epoch': '3'}
+
+{'train_runtime': '9364', 'train_samples_per_second': '3.204', 'train_steps_per_second': '0.4', 'train_loss': '0.5254', 'epoch': '3'}
+
+
+┌───────────────┬───────────┬────────────┬──────────┬───────┬───────────┬─────────┐
+│ Model         │ Dataset   │ Metric     │ Subset   │   Num │   Correct │ Score   │
+├───────────────┼───────────┼────────────┼──────────┼───────┼───────────┼─────────┤
+│ Qwen3-8B-base │ AIME-2024 │ Accuracy ↑ │ default  │    30 │         4 │ 13.3%   │
+└───────────────┴───────────┴────────────┴──────────┴───────┴───────────┴─────────┘
+
+┌─────────────────┬───────────┬────────────┬──────────┬───────┬───────────┬─────────┐
+│ Model           │ Dataset   │ Metric     │ Subset   │   Num │   Correct │ Score   │
+├─────────────────┼───────────┼────────────┼──────────┼───────┼───────────┼─────────┤
+│ checkpoint-3750 │ AIME-2024 │ Accuracy ↑ │ default  │    30 │         1 │ 3.3%    │
+└─────────────────┴───────────┴────────────┴──────────┴───────┴───────────┴─────────┘
+
+```
+
+问题
+1. 为什么学习率较低会使得模型效果降低
+2. 为什么学习率较高会使得模型效果至少维持不变
+3. 为什么微调使得推理效果变差。
+4. token阶段问题的处理
+5. 长时间卡在  Generating train split: 10000 examples ，可能是之前失败的job导致 有filelock 存在于 huggingface cache目录内，清理掉即可恢复正常。
+
+
+1. 数据增加到4个文件。
+2. 修改batch size和学习率
+3. 询问上面的几个问题
+4. 多卡训练
+
+## 第四次训练实验
+
+### 实验报告
+
+1. 对比第三次训练实验，本次实验使用4个openthoughts的parquet part文件，即数据量是第三次实验的4倍，其他所有参数均不变。
+
+```bash
+
+#训练过程
+0%|██████████| 59/15000 [02:24<10:12:30,  2.46s/it]  {'loss': '1.367', 'grad_norm': '1.617', 'learning_rate': '9.967e-05', 'num_tokens': '4.096e+05', 'mean_token_accuracy': '0.6403', 'epoch': '0.01'}
+100%|██████████| 15000/15000 [10:23:21<00:00,  2.47s/it]  {'loss': '0.2556', 'grad_norm': '0.9648', 'learning_rate': '6.667e-09', 'num_tokens': '1.229e+08', 'mean_token_accuracy': '0.9141', 'epoch': '3'}
+{'train_runtime': '3.742e+04', 'train_samples_per_second': '3.207', 'train_steps_per_second': '0.401', 'train_loss': '0.4267', 'epoch': '3'}
+
+
+#最终评估
+uv run \
+evalscope eval \
+ --model  /root/autodl-tmp/off-policy-distillation/Qwen2-8B-base-trainer_output/2026-12-14/checkpoint-15000/ \
+ --datasets aime23 \
+ --eval-batch-size 1 \
+ --limit 4
+
+┌──────────────────┬───────────┬────────────┬──────────┬───────┬───────────┬─────────┐
+│ Model            │ Dataset   │ Metric     │ Subset   │   Num │   Correct │ Score   │
+├──────────────────┼───────────┼────────────┼──────────┼───────┼───────────┼─────────┤
+│ checkpoint-15000 │ AIME-2024 │ Accuracy ↑ │ default  │    30 │         0 │ 0%      │
+└──────────────────┴───────────┴────────────┴──────────┴───────┴───────────┴─────────┘
+```
+
+```bash
+#统计样本的 tokenized seq 长度
+Token length stats (n=40000): mean=15576.1, p25=15673, p75=16805 (took 1891.7s)
+
+即默认的 max_length=1024 远未达到样本token长度。
+```
+
+## 第五次训练实验
+
+
+
+HF_DATASETS_CACHE=/root/autodl-tmp/hf_datasets_cache HF_ENDPOINT=https://hf-mirror.com HF_HUB_DISABLE_XET=1 nohup uv run train_sft_trl_qwen3-8B-base.py >> train-$(date +%F-%H%M%S).log 2>&1 &
+
+### 实验报告
+1. 因为 max_length=1024 默认值太小，所以本次实验改大来观察效果，即不限制 max_length。
+2. 优化 数据处理的步骤，
+3. 卡在生产数据的解决方法 
+  1. 重启机器
+  2. 删除 lock和 huggingface的缓存
+4. 卡在生产数据过程的终极解决方案
+  5. 本质是 pyarrow的程序在当前环境存在bug，导致过程卡死，修改了 os.environ.setdefault("ARROW_DEFAULT_MEMORY_POOL", "system") 就好了
+  6. 去除 pyproject.toml的的版本限制，默认使用较新的包，数据集的处理速度立马就ok了。
+
+
+
+每个it 50秒
+
+开启了 adamw_8bit 之后，整体的显存的确减少了很多，但是计算速度降低了一倍。

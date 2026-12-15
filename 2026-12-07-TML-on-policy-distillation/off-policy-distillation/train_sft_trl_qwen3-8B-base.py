@@ -136,9 +136,9 @@ class TokenLengthStatsCallback(TrainerCallback):
             print("Training dataset is empty, skipping length statistics.", flush=True)
             return
         mean_length = float(lengths.mean())
-        p25, p75 = (round(float(value)) for value in np.percentile(lengths, [25, 75]))
+        p10, p25, p50, p75, p90 = (round(float(value)) for value in np.percentile(lengths, [10, 25, 50, 75, 90]))
         print(
-            f"Token length stats (n={lengths.size}): mean={mean_length:.1f}, p25={p25}, p75={p75} "
+            f"Token length stats (n={lengths.size}): mean={mean_length:.1f}, p10={p10}, p25={p25}, p50={p50}, p75={p75}, p90={p90} "
             f"(took {time.time() - start:.1f}s)",
             flush=True,
         )
@@ -173,16 +173,21 @@ def main():
         use_liger_kernel=True,
         # save_strategy='no',
         save_only_model=True, #减少数据盘导出(去除优化器状态等导出数据)，避免存储爆炸
-        model_init_kwargs={"dtype": torch.bfloat16},  # 关键：否则 TRL 按 fp32 加载
-        max_length=None,
+        model_init_kwargs={"dtype": torch.bfloat16, # 关键：否则 TRL 按 fp32 加载
+                            # "use_kernels": True
+        }, 
+        max_length=16810,
         dataset_num_proc=DATASET_NUM_PROC,  # Parallelize TRL's dataset tokenization
+        gradient_accumulation_steps=8,
+        per_device_train_batch_size=1,
+        num_train_epochs=1
     )
 
     print("---------------start SFTTrainer", flush=True)
 
     #ds = load_dataset("trl-lib/Capybara", split="train")
     # ds = load_dataset("/autodl-fs/data/modelscope-datasets/open-thoughts/OpenThoughts3-1.2M", split="train")
-    ds = load_dataset("/root/autodl-tmp/datasets/OpenThoughts3-1.2M", split="train").map(
+    ds = load_dataset("/root/autodl-tmp/datasets/OpenThoughts3-1.2M-part0", split="train").map(
         normalize_roles, num_proc=DATASET_NUM_PROC
     )
     print("dataset loaded", flush=True)
@@ -191,7 +196,7 @@ def main():
     ds = ds.shuffle(seed=42).select(range(len(ds) // 1))
 
     model_path = "/root/autodl-tmp/Qwen3-8B-base/"
-    # tokenizer = AutoTokenizer.from_pretrained(model_path)
+    tokenizer = AutoTokenizer.from_pretrained(model_path)
 
     trainer = SFTTrainer(
         # model="Qwen/Qwen3-0.6B",
@@ -200,7 +205,7 @@ def main():
         train_dataset=ds,
         args=sft_config,
         callbacks=[
-                #    TokenLengthStatsCallback(ds, tokenizer, num_proc=STATS_NUM_PROC),
+                   TokenLengthStatsCallback(ds, tokenizer, num_proc=STATS_NUM_PROC),
                    GPUMemoryCallback(every_n_steps=LOGGING_STEPS),
                    GPUMemoryPeakCallback(every_n_steps=LOGGING_STEPS)
                    ],
