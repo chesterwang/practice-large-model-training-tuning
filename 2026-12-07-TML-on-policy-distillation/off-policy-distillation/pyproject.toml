@@ -16,11 +16,8 @@ dependencies = [
     "modelscope",
     "kernels",
     "bitsandbytes",
+    "deepspeed",
 ]
-
-[project.optional-dependencies]
-deepspeed = ["deepspeed"]
-qlora = ["bitsandbytes"]
 
 [[tool.uv.index]]
 # Aliyun rejects some cloud IP ranges with 403 (IP ACL blacklist); Tsinghua is a safer default.

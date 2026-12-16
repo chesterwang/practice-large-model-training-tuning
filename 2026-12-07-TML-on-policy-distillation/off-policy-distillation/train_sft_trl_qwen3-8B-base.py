@@ -8,9 +8,13 @@ from pathlib import Path
 # (datasets.map(num_proc=...)) and in threaded parquet reads here; the system
 # allocator is fork-safe. Must be set before pyarrow is imported.
 os.environ.setdefault("ARROW_DEFAULT_MEMORY_POOL", "system")
+# Keep datasets cache on local disk; the default ~/.cache/huggingface path is a
+# symlink to autodl-fs, which is extremely slow for datasets.map writes.
+os.environ.setdefault("HF_DATASETS_CACHE", "/root/autodl-tmp/hf_datasets_cache")
 
 import numpy as np
 import torch
+from accelerate import PartialState
 from transformers import AutoTokenizer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 from trl.data_utils import is_conversational, maybe_convert_to_chatml
 from trl.trainer.sft_trainer import SFTTrainer
@@ -180,16 +184,22 @@ def main():
         dataset_num_proc=DATASET_NUM_PROC,  # Parallelize TRL's dataset tokenization
         gradient_accumulation_steps=8,
         per_device_train_batch_size=1,
-        num_train_epochs=1
+        num_train_epochs=1,
+        deepspeed=str(Path(__file__).resolve().parent / "configs/deepspeed_zero3.json"),
     )
 
     print("---------------start SFTTrainer", flush=True)
 
     #ds = load_dataset("trl-lib/Capybara", split="train")
     # ds = load_dataset("/autodl-fs/data/modelscope-datasets/open-thoughts/OpenThoughts3-1.2M", split="train")
-    ds = load_dataset("/root/autodl-tmp/datasets/OpenThoughts3-1.2M-part0", split="train").map(
-        normalize_roles, num_proc=DATASET_NUM_PROC
-    )
+    # Only the main process builds the map cache; other ranks wait here and
+    # then load the cached shards directly (avoids concurrent writes to the
+    # same datasets cache files from multiple ranks).
+    state = PartialState()
+    with state.main_process_first():
+        ds = load_dataset("/root/autodl-tmp/datasets/OpenThoughts3-1.2M-part0", split="train").map(
+            normalize_roles, num_proc=DATASET_NUM_PROC
+        )
     print("dataset loaded", flush=True)
 
     # Sample 10% of the dataset for a quicker run; fixed seed keeps it reproducible
@@ -205,7 +215,7 @@ def main():
         train_dataset=ds,
         args=sft_config,
         callbacks=[
-                   TokenLengthStatsCallback(ds, tokenizer, num_proc=STATS_NUM_PROC),
+                #    TokenLengthStatsCallback(ds, tokenizer, num_proc=STATS_NUM_PROC),
                    GPUMemoryCallback(every_n_steps=LOGGING_STEPS),
                    GPUMemoryPeakCallback(every_n_steps=LOGGING_STEPS)
                    ],
