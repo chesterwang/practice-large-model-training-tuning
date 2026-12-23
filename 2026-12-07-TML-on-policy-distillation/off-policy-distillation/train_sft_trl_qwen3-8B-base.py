@@ -35,6 +35,18 @@ def normalize_roles(example):
     ]
     return example
 
+
+def keep_complete_answer(example):
+    # Keep examples whose reasoning is closed and ends with a \\boxed answer.
+    # Incomplete traces (no </think>) have no final answer and hurt AIME eval.
+    assistant = next(
+        (m["content"] for m in reversed(example["messages"]) if m["role"] == "assistant"), ""
+    )
+    if "</think>" not in assistant:
+        return False
+    return "\\boxed" in assistant.rsplit("</think>", 1)[-1]
+
+
 class GPUMemoryCallback(TrainerCallback):
     """Print GPU memory usage every N optimizer steps."""
 
@@ -179,13 +191,16 @@ def main():
         save_only_model=True, #减少数据盘导出(去除优化器状态等导出数据)，避免存储爆炸
         model_init_kwargs={"dtype": torch.bfloat16, # 关键：否则 TRL 按 fp32 加载
                             # "use_kernels": True
+                           "attn_implementation": "kernels-community/flash-attn2",
         }, 
         max_length=16810,
         dataset_num_proc=DATASET_NUM_PROC,  # Parallelize TRL's dataset tokenization
-        gradient_accumulation_steps=8,
-        per_device_train_batch_size=1,
+        gradient_accumulation_steps=2,
+        per_device_train_batch_size=4,
         num_train_epochs=1,
         deepspeed=str(Path(__file__).resolve().parent / "configs/deepspeed_zero3.json"),
+        save_steps=50,
+        # activation_checkpointing_kwargs={"every_n_layers":2}
     )
 
     print("---------------start SFTTrainer", flush=True)
@@ -197,15 +212,20 @@ def main():
     # same datasets cache files from multiple ranks).
     state = PartialState()
     with state.main_process_first():
-        ds = load_dataset("/root/autodl-tmp/datasets/OpenThoughts3-1.2M-part0", split="train").map(
-            normalize_roles, num_proc=DATASET_NUM_PROC
+        dataset_path = "/root/autodl-tmp/datasets/OpenThoughts3-1.2M-part50" # dataset_path = "/autodl-fs/data/modelscope-datasets/open-thoughts/OpenThoughts3-1.2M-part0" 
+        ds = load_dataset(dataset_path, split="train").map( normalize_roles, num_proc=DATASET_NUM_PROC)
+        ds = ds.filter(
+            keep_complete_answer,
+            num_proc=DATASET_NUM_PROC,
+            desc="Filtering complete reasoning traces with \\boxed answers",
         )
-    print("dataset loaded", flush=True)
+        print(f"dataset loaded: {len(ds)} examples after filtering", flush=True)
 
     # Sample 10% of the dataset for a quicker run; fixed seed keeps it reproducible
     ds = ds.shuffle(seed=42).select(range(len(ds) // 1))
 
     model_path = "/root/autodl-tmp/Qwen3-8B-base/"
+    # model_path = "/autodl-fs/data/modelscope-models/Qwen/Qwen3-8B-base/"
     tokenizer = AutoTokenizer.from_pretrained(model_path)
 
     trainer = SFTTrainer(
@@ -215,7 +235,8 @@ def main():
         train_dataset=ds,
         args=sft_config,
         callbacks=[
-                #    TokenLengthStatsCallback(ds, tokenizer, num_proc=STATS_NUM_PROC),
+                # TokenLengthStatsCallback 建议在单GPU下可以使用，多GPU下会 该函数在rank0执行会使得rank1等待一小会。
+                   TokenLengthStatsCallback(ds, tokenizer, num_proc=STATS_NUM_PROC),
                    GPUMemoryCallback(every_n_steps=LOGGING_STEPS),
                    GPUMemoryPeakCallback(every_n_steps=LOGGING_STEPS)
                    ],

@@ -13,8 +13,8 @@ dependencies = [
     "trl",
     "liger-kernel[cutedsl]",
     "evalscope",
-    "modelscope",
-    "kernels",
+    "modelscope>=1.28.0",
+    "kernels==0.18.2",
     "bitsandbytes",
     "deepspeed",
 ]
