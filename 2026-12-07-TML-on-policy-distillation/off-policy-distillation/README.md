@@ -4,7 +4,7 @@
 
 1. 本项目想要实现 [tinker-cookbook/tinker\_cookbook/recipes/distillation at main · thinking-machines-lab/tinker-cookbook](https://github.com/thinking-machines-lab/tinker-cookbook/tree/main/tinker_cookbook/recipes/distillation?utm_source=chatgpt.com) 和 [On-Policy Distillation - Thinking Machines Lab](https://thinkingmachines.ai/blog/on-policy-distillation/?utm_source=chatgpt.com#on-policy-distillation--best-of-both-worlds) 中所述的 off-policy-distillation的实验。
 2. 微调框架使用 trl，模型使用Qwen3-8B-base 这个预训练模型，微调数据使用功能 OpenThoughts3-1.5M（最终使用了4个 math domain的parquet文件数据）。
-3. 开发过程中，对微调训练速度进行了大量优化，并且配置为双卡训练（A800-80G）；并对训练数据完整性、训练策略配置、评测策略都进行了调整。最终在 AIME25 评测上相对于base模型 提升了一倍的准确率 12.5% 提升到了 26.6%. 成功验证了 通过 reasoning trajectory 微调可以是 预训练base模型可以获得 reasoning 能力。
+3. 开发过程中，对微调训练速度进行了大量优化，并且配置为双卡训练（A800-80G）；并对训练数据完整性、训练策略配置、评测策略都进行了调整。最终在 AIME25 评测上相对于base模型 提升了一倍的准确率 12.5% 提升到了 26.6%. 成功验证了 通过 reasoning trajectory 微调 预训练base模型可以使其获得 reasoning 能力。
 
 
 ## 启动工作 
